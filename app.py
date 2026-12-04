@@ -5,14 +5,20 @@ import zipfile
 from pathlib import Path
 import streamlit as st
 
-st.set_page_config(page_title="업로드 순서 파일 리네이머", page_icon="🔢", layout="centered")
+st.set_page_config(
+    page_title="업로드 순서 파일 리네이머",
+    page_icon="🔢",
+    layout="centered",
+)
 st.title("🔢 업로드 순서 기준 파일 순차 리네이머")
 st.caption("업로드한 순서대로 시작 번호(예: 1, 01, 001, img_001)부터 이름을 바꾼 뒤 ZIP으로 다운로드합니다.")
 
 if "upload_records" not in st.session_state:
-    st.session_state.upload_records = []  # [{"id": ..., "name": ..., "size": ..., "file": UploadedFile}, ...]
+    st.session_state.upload_records = []
 if "seen_ids" not in st.session_state:
     st.session_state.seen_ids = set()
+if "uploader_key" not in st.session_state:
+    st.session_state.uploader_key = 0
 
 with st.sidebar:
     st.header("이름 규칙 설정")
@@ -28,6 +34,7 @@ with st.sidebar:
     if st.button("업로드 목록 초기화", use_container_width=True):
         st.session_state.upload_records = []
         st.session_state.seen_ids = set()
+        st.session_state.uploader_key += 1
         st.rerun()
 
 match = re.match(r"^(.*?)(\d+)$", start_name.strip())
@@ -41,6 +48,7 @@ width = len(num_str)
 
 
 def format_seq_number(current_num: int) -> str:
+    # '01' 시작(앞이 0이고 2자리)인 경우 10 이상부터 '010', '011'...처럼 이어지게 처리
     if num_str.startswith("0") and width == 2 and current_num >= 10:
         return f"0{current_num}"
     return str(current_num).zfill(width) if width > 1 else str(current_num)
@@ -49,6 +57,7 @@ def format_seq_number(current_num: int) -> str:
 uploaded_files = st.file_uploader(
     "파일을 선택하세요 (업로드된 순서대로 번호가 부여됩니다)",
     accept_multiple_files=True,
+    key=f"file_uploader_{st.session_state.uploader_key}",
 )
 
 if uploaded_files:
@@ -84,10 +93,9 @@ with zipfile.ZipFile(zip_buffer, "w", compression=zipfile.ZIP_STORED) as zf:
 
         uploaded_obj = item["file"]
         uploaded_obj.seek(0)
-        # 임시 파일이나 청크 단위로 읽어 메모리 피크 완화
         with tempfile.NamedTemporaryFile(delete=True) as tmp:
             while True:
-                chunk = uploaded_obj.read(1024 * 1024 * 4)  # 4MB 단위 읽기
+                chunk = uploaded_obj.read(1024 * 1024 * 4)
                 if not chunk:
                     break
                 tmp.write(chunk)
