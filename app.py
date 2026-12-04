@@ -1,5 +1,6 @@
 import io
 import re
+import tempfile
 import zipfile
 from pathlib import Path
 import streamlit as st
@@ -9,7 +10,7 @@ st.title("🔢 업로드 순서 기준 파일 순차 리네이머")
 st.caption("업로드한 순서대로 시작 번호(예: 1, 01, 001, img_001)부터 이름을 바꾼 뒤 ZIP으로 다운로드합니다.")
 
 if "upload_records" not in st.session_state:
-    st.session_state.upload_records = []
+    st.session_state.upload_records = []  # [{"id": ..., "name": ..., "size": ..., "file": UploadedFile}, ...]
 if "seen_ids" not in st.session_state:
     st.session_state.seen_ids = set()
 
@@ -40,7 +41,6 @@ width = len(num_str)
 
 
 def format_seq_number(current_num: int) -> str:
-    # '01' 시작(앞에 0이 있고 2자리)인 경우 두 자릿수부터는 '010', '011'...처럼 앞에 0을 붙여 이어지게 처리
     if num_str.startswith("0") and width == 2 and current_num >= 10:
         return f"0{current_num}"
     return str(current_num).zfill(width) if width > 1 else str(current_num)
@@ -53,14 +53,14 @@ uploaded_files = st.file_uploader(
 
 if uploaded_files:
     for f in uploaded_files:
-        file_bytes = f.getvalue()
-        file_uid = f"{f.name}:{len(file_bytes)}"
+        file_uid = f"{f.name}:{f.size}"
         if file_uid not in st.session_state.seen_ids:
             st.session_state.seen_ids.add(file_uid)
             st.session_state.upload_records.append({
                 "id": file_uid,
                 "name": f.name,
-                "data": file_bytes,
+                "size": f.size,
+                "file": f,
             })
 
 records = st.session_state.upload_records
@@ -74,7 +74,7 @@ st.subheader(f"업로드 순서 미리보기 ({len(records)}개 파일)")
 preview_rows = []
 zip_buffer = io.BytesIO()
 
-with zipfile.ZipFile(zip_buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+with zipfile.ZipFile(zip_buffer, "w", compression=zipfile.ZIP_STORED) as zf:
     for idx, item in enumerate(records):
         current_num = start_num + (idx * step)
         formatted_num = format_seq_number(current_num)
@@ -82,11 +82,23 @@ with zipfile.ZipFile(zip_buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         new_stem = f"{prefix}{formatted_num}"
         new_name = f"{new_stem}{src_path.suffix}" if keep_extension else new_stem
 
-        zf.writestr(new_name, item["data"])
+        uploaded_obj = item["file"]
+        uploaded_obj.seek(0)
+        # 임시 파일이나 청크 단위로 읽어 메모리 피크 완화
+        with tempfile.NamedTemporaryFile(delete=True) as tmp:
+            while True:
+                chunk = uploaded_obj.read(1024 * 1024 * 4)  # 4MB 단위 읽기
+                if not chunk:
+                    break
+                tmp.write(chunk)
+            tmp.flush()
+            zf.write(tmp.name, arcname=new_name)
+
         preview_rows.append({
             "업로드 순서": idx + 1,
             "원본 파일명": item["name"],
             "변경 후 파일명": new_name,
+            "용량(MB)": round(item["size"] / (1024 * 1024), 2),
         })
 
 st.dataframe(preview_rows, use_container_width=True, hide_index=True)
